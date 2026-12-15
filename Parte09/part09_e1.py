@@ -12,8 +12,6 @@ import glob
 import matplotlib.pyplot as plt
 
 import math
-import torch
-import torch.nn as nn
 from torch.utils.data import DataLoader
 
 # 1. Deterministic split pattern (always sort before shuffling!)
@@ -96,9 +94,9 @@ if __name__ == "__main__":
     sample_tensor, sample_label = train_ds[0]
     print(f"Sample shape: {sample_tensor.shape}, label: {sample_label} ({cls[sample_label]})")
 
-    plt.imshow(denormalize(sample_tensor))
-    plt.title(cls[sample_label])
-    plt.axis("off")
+    # plt.imshow(denormalize(sample_tensor))
+    # plt.title(cls[sample_label])
+    # plt.axis("off")
     # plt.show()
 
 class ShapeMLP(nn.Module):
@@ -125,3 +123,47 @@ pred_idx = torch.argmax(probs, dim=1).item()
 
 print(f"True: {cls[true_label]} | Predicted (untrained): {cls[pred_idx]}")
 print(f"Probs: {probs.detach().numpy().round(3)} (sum={probs.sum().item():.4f})")
+
+train_loader = DataLoader(train_ds, batch_size=32, shuffle=True)
+val_loader   = DataLoader(val_ds,   batch_size=32, shuffle=False)
+
+criterion = nn.CrossEntropyLoss()
+optimizer = torch.optim.Adam(mlp_model.parameters(), lr=1e-3)
+
+train_losses, val_losses = [], []
+best_val_loss = float("inf")
+
+for epoch in range(20):
+    # --- Train Epoch ---
+    mlp_model.train()
+    running_train = 0.0
+    for x_batch, y_batch in train_loader:
+        logits = mlp_model(x_batch)
+        loss = criterion(logits, y_batch)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        running_train += loss.item()
+    train_loss = running_train / len(train_loader)
+
+    # --- Validation Epoch ---
+    mlp_model.eval()
+    running_val = 0.0
+    with torch.no_grad():
+        for x_batch, y_batch in val_loader:
+            running_val += criterion(mlp_model(x_batch), y_batch).item()
+    val_loss = running_val / len(val_loader)
+
+    train_losses.append(train_loss)
+    val_losses.append(val_loss)
+    if val_loss < best_val_loss:
+        best_val_loss = val_loss
+        torch.save({"epoch_idx": epoch, "model_state_dict": mlp_model.state_dict()}, "best_mlp.pt")
+
+    print(f"Epoch {epoch:2d} | train_loss: {train_loss:.4f} | val_loss: {val_loss:.4f}")
+
+print(f"(Expected random initial loss for {len(cls)} classes: ln({len(cls)}) = {math.log(len(cls)):.4f})")
+plt.plot(train_losses, label="Train Loss")
+plt.plot(val_losses, label="Val Loss")
+plt.xlabel("Epoch"); plt.ylabel("Cross-Entropy Loss"); plt.legend(); plt.grid(alpha=0.3)
+plt.show()

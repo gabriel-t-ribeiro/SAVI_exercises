@@ -225,3 +225,4 @@ RenderOption_*.json
 ScreenCamera_*.json
 /.claude/
 /Parte09/animals
+*.pt
