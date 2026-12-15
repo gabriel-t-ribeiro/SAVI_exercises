@@ -13,6 +13,7 @@ import matplotlib.pyplot as plt
 
 import math
 from torch.utils.data import DataLoader
+from sklearn.metrics import accuracy_score, confusion_matrix, classification_report
 
 # 1. Deterministic split pattern (always sort before shuffling!)
 raw_paths = ["b.jpg", "a.jpg", "d.jpg", "c.jpg"]
@@ -167,3 +168,22 @@ plt.plot(train_losses, label="Train Loss")
 plt.plot(val_losses, label="Val Loss")
 plt.xlabel("Epoch"); plt.ylabel("Cross-Entropy Loss"); plt.legend(); plt.grid(alpha=0.3)
 plt.show()
+
+
+# Reload best checkpoint saved during Step 3
+ckpt = torch.load("best_mlp.pt", weights_only=True)
+mlp_model.load_state_dict(ckpt["model_state_dict"])
+print(f"Loaded best_mlp.pt from epoch {ckpt['epoch_idx']}")
+
+test_loader = DataLoader(test_ds, batch_size=32, shuffle=False)
+mlp_model.eval()
+y_true, y_pred = [], []
+with torch.no_grad():
+    for x_batch, y_batch in test_loader:
+        preds = mlp_model(x_batch).argmax(dim=1)
+        y_true.extend(y_batch.tolist())
+        y_pred.extend(preds.tolist())
+
+print(f"Test Accuracy: {accuracy_score(y_true, y_pred):.1%}")
+print("\nConfusion Matrix:\n", confusion_matrix(y_true, y_pred))
+print("\nClassification Report:\n", classification_report(y_true, y_pred, target_names=cls))
