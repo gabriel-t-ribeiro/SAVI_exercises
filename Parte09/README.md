@@ -160,40 +160,84 @@ Neural networks operate on fixed-size, floating-point tensors stacked into batch
 - **(1e) Inverse normalization & visually confusable animals:**
   Applying $x = y \cdot \sigma + \mu$ restores true colors. Looking at the $5 \times 5$ mosaic, classes with similar backgrounds or silhouettes at $64 \times 64$ resolution (e.g., `elephant` vs `horse` on grass/dirt, or `butterfly` vs `spider` on foliage/branches) are naturally the easiest to confuse.
 
-### 1.4 API Mechanics & Runnable Tutorial Snippet
-To create a custom dataset, subclass `torch.utils.data.Dataset` and implement `__init__`, `__len__`, and `__getitem__`. Run this self-contained example to see deterministic shuffling, transforms, and denormalization in action:
+### 1.4 API Mechanics & Progressive Tutorial Step 1: `ShapeDataset`
+Just like Open3D's ICP tutorial uses a shared point cloud demo across all steps, **every code block in Exercises 1–6 builds on a single self-contained synthetic dataset** (`ShapeDataset`: 3 classes — `circle`, `square`, `triangle` drawn in memory with PIL). You can copy-paste these blocks sequentially into one file (or run each step with the previous definitions) and later swap `ShapeDataset` for your `animals` folder loader in class.
 
 ```python
 import random
 import torch
-from PIL import Image
+from torch.utils.data import Dataset
+from PIL import Image, ImageDraw
 from torchvision import transforms
+import matplotlib.pyplot as plt
 
-# 1. Deterministic split pattern (always sort before shuffling!)
-raw_paths = ["b.jpg", "a.jpg", "d.jpg", "c.jpg"]
-raw_paths.sort()
-random.Random(0).shuffle(raw_paths)
-print("Deterministically shuffled paths:", raw_paths)
+CLASSES = ["circle", "square", "triangle"]
 
-# 2. Image transform pipeline on a synthetic 120x80 RGB image
-dummy_pil = Image.new("RGB", (120, 80), color=(200, 100, 50))
-transform = transforms.Compose([
-    transforms.CenterCrop(min(dummy_pil.size)),     # Largest centered square (80x80)
-    transforms.Resize((64, 64)),
-    transforms.ToTensor(),                          # PIL [0,255] HWC -> Tensor [0,1] CHW
-    transforms.Normalize([0.5] * 3, [0.5] * 3),     # [0,1] -> [-1,1]
-])
+class ShapeDataset(Dataset):
+    def __init__(self, split: str = "train", num_per_class: int = 80):
+        # 1. Build deterministic list of (class_idx, seed) items, sort, then shuffle
+        items = [(c, c * 1000 + i) for c in range(len(CLASSES)) for i in range(num_per_class)]
+        items.sort()
+        random.Random(0).shuffle(items)
 
-tensor = transform(dummy_pil)
-print(f"Tensor shape: {tuple(tensor.shape)}, min: {tensor.min():.2f}, max: {tensor.max():.2f}")
+        n_train = int(0.7 * len(items))
+        n_val = int(0.2 * len(items))
+        if split == "train":
+            self.items = items[:n_train]
+        elif split == "val":
+            self.items = items[n_train : n_train + n_val]
+        else:
+            self.items = items[n_train + n_val :]
 
-# 3. Inverse normalization for plotting
-def denormalize(t: torch.Tensor) -> torch.Tensor:
-    # (3, H, W) in [-1, 1] -> (H, W, 3) in [0, 1]
-    return (t * 0.5 + 0.5).clamp(0.0, 1.0).permute(1, 2, 0)
+        self.transform = transforms.Compose([
+            transforms.Resize((64, 64)),
+            transforms.ToTensor(),                      # [0,255] HWC -> [0,1] CHW
+            transforms.Normalize([0.5] * 3, [0.5] * 3), # [0,1] -> [-1,1]
+        ])
 
-img_for_plot = denormalize(tensor)
-print(f"Plot-ready shape: {tuple(img_for_plot.shape)}, min: {img_for_plot.min():.2f}, max: {img_for_plot.max():.2f}")
+    def __len__(self) -> int:
+        return len(self.items)
+
+    def _make_synthetic_pil(self, class_idx: int, seed: int) -> Image.Image:
+        rng = random.Random(seed)
+        bg = (rng.randint(20, 60), rng.randint(20, 60), rng.randint(20, 60))
+        fg = (rng.randint(150, 255), rng.randint(150, 255), rng.randint(150, 255))
+        img = Image.new("RGB", (120, 80), color=bg)  # Non-square to test center-crop!
+        draw = ImageDraw.Draw(img)
+        cx, cy, r = rng.randint(45, 75), rng.randint(30, 50), rng.randint(14, 24)
+        if class_idx == 0:
+            draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=fg)
+        elif class_idx == 1:
+            draw.rectangle([cx - r, cy - r, cx + r, cy + r], fill=fg)
+        else:
+            draw.polygon([(cx, cy - r), (cx - r, cy + r), (cx + r, cy + r)], fill=fg)
+        return img
+
+    def __getitem__(self, idx: int):
+        class_idx, seed = self.items[idx]
+        img = self._make_synthetic_pil(class_idx, seed)
+        # Aspect-ratio-preserving center crop to largest square (80x80)
+        img = transforms.CenterCrop(min(img.size))(img)
+        return self.transform(img), class_idx
+
+train_ds = ShapeDataset("train")
+val_ds   = ShapeDataset("val")
+test_ds  = ShapeDataset("test")
+print(f"Splits -> train: {len(train_ds)}, val: {len(val_ds)}, test: {len(test_ds)}")
+
+img_tensor, label = train_ds[0]
+print(f"Sample shape: {tuple(img_tensor.shape)}, min: {img_tensor.min():.2f}, max: {img_tensor.max():.2f}, label: {CLASSES[label]}")
+
+# Inverse normalization for 3x3 mosaic preview
+fig, axes = plt.subplots(3, 3, figsize=(5, 5))
+for ax, i in zip(axes.flat, range(9)):
+    x, y = train_ds[i]
+    img_rgb = (x * 0.5 + 0.5).clamp(0, 1).permute(1, 2, 0).numpy()
+    ax.imshow(img_rgb)
+    ax.set_title(CLASSES[y], fontsize=9)
+    ax.axis("off")
+plt.tight_layout()
+plt.show()
 ```
 
 ---
@@ -245,34 +289,38 @@ Why do we insert `nn.ReLU()` between consecutive `nn.Linear` layers?
 - **(2e) Why does the predicted class change every time you run the script on the same image?**
   Because we have not trained the network yet! Every time you instantiate `ModelFullyConnected()`, PyTorch initializes the weights $\mathbf{W}$ and biases $\mathbf{b}$ with **random numbers** (e.g., Kaiming/He uniform initialization). Different random weights produce different random logits and therefore different `argmax` predictions.
 
-### 2.4 API Mechanics & Runnable Tutorial Snippet
+### 2.4 API Mechanics & Progressive Tutorial Step 2: `ShapeMLP`
+*(Continues directly from Step 1 using `train_ds` and `CLASSES`.)*
+
 ```python
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-class TinyMLP(nn.Module):
-    def __init__(self, in_features: int, num_classes: int):
+class ShapeMLP(nn.Module):
+    def __init__(self, num_classes: int = len(CLASSES)):
         super().__init__()
-        self.fc1 = nn.Linear(in_features, 32)
-        self.fc2 = nn.Linear(32, num_classes)
+        self.fc1 = nn.Linear(3 * 64 * 64, 128)
+        self.fc2 = nn.Linear(128, 64)
+        self.fc3 = nn.Linear(64, num_classes)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = x.view(x.size(0), -1)     # Flatten (N, C, H, W) -> (N, C*H*W)
+        x = x.view(x.size(0), -1)     # (N, 3, 64, 64) -> (N, 12288)
         x = F.relu(self.fc1(x))
-        return self.fc2(x)            # Return raw logits (NO softmax here)
+        x = F.relu(self.fc2(x))
+        return self.fc3(x)            # Raw logits (NO softmax here)
 
-model = TinyMLP(in_features=3 * 64 * 64, num_classes=5)
-num_params = sum(p.numel() for p in model.parameters())
-print(f"TinyMLP parameters: {num_params:,}")
+mlp_model = ShapeMLP()
+print(f"ShapeMLP parameters: {sum(p.numel() for p in mlp_model.parameters()):,}")
 
-dummy_img = torch.randn(3, 64, 64)
-logits = model(dummy_img.unsqueeze(0))          # Shape: (1, 5)
-probs = F.softmax(logits, dim=1)                # Sums to 1.0 along class dim
-pred_class = torch.argmax(probs, dim=1).item()  # Integer in {0..4}
-print(f"Logits: {logits.detach().numpy().round(3)}")
-print(f"Probs:  {probs.detach().numpy().round(3)} (sum={probs.sum().item():.4f})")
-print(f"Predicted class: {pred_class}")
+# Pass a single image from train_ds (requires batch dim via unsqueeze(0))
+img_tensor, true_label = train_ds[0]
+logits = mlp_model(img_tensor.unsqueeze(0))         # Shape: (1, 3)
+probs = F.softmax(logits, dim=1)                    # Sums to 1.0
+pred_idx = torch.argmax(probs, dim=1).item()
+
+print(f"True: {CLASSES[true_label]} | Predicted (untrained): {CLASSES[pred_idx]}")
+print(f"Probs: {probs.detach().numpy().round(3)} (sum={probs.sum().item():.4f})")
 ```
 
 ---
@@ -321,44 +369,59 @@ Training is an iterative loop of four steps: **predict $\to$ measure error $\to$
   - **Too high ($\eta = 0.1$):** The parameter updates overshoot the valleys of the loss landscape. The loss oscillates wildly, plateaus at a high value (near $\ln 5$), or diverges to `NaN`.
   - **Too low ($\eta = 10^{-5}$):** The steps are minuscule. The loss decreases extremely slowly and fails to reach a good minimum within 20 epochs (**underfitting**).
 
-### 3.4 API Mechanics & Runnable Tutorial Snippet
+### 3.4 API Mechanics & Progressive Tutorial Step 3: `Trainer` Loop
+*(Continues from Steps 1–2: trains `mlp_model` on `train_ds` / `val_ds` and plots loss curves.)*
+
 ```python
+import math
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader, TensorDataset
+from torch.utils.data import DataLoader
+import matplotlib.pyplot as plt
 
-# Synthetic dataset: 128 random 16-D feature vectors across 5 classes
-X_train = torch.randn(128, 16)
-y_train = torch.randint(0, 5, (128,))
-X_val   = torch.randn(32, 16)
-y_val   = torch.randint(0, 5, (32,))
+train_loader = DataLoader(train_ds, batch_size=32, shuffle=True)
+val_loader   = DataLoader(val_ds,   batch_size=32, shuffle=False)
 
-train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=32, shuffle=True)
-val_loader   = DataLoader(TensorDataset(X_val, y_val),     batch_size=32, shuffle=False)
-
-model = nn.Sequential(nn.Linear(16, 32), nn.ReLU(), nn.Linear(32, 5))
 criterion = nn.CrossEntropyLoss()
-optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+optimizer = torch.optim.Adam(mlp_model.parameters(), lr=1e-3)
 
-# 1. One training epoch
-model.train()
-train_loss = 0.0
-for x_batch, y_batch in train_loader:
-    logits = model(x_batch)
-    loss = criterion(logits, y_batch)
-    optimizer.zero_grad()
-    loss.backward()
-    optimizer.step()
-    train_loss += loss.item()
-print(f"Train loss: {train_loss / len(train_loader):.4f} (expected near ln(5) ≈ 1.6094)")
+train_losses, val_losses = [], []
+best_val_loss = float("inf")
 
-# 2. One validation pass (no weight updates, no autograd graph)
-model.eval()
-val_loss = 0.0
-with torch.no_grad():
-    for x_batch, y_batch in val_loader:
-        val_loss += criterion(model(x_batch), y_batch).item()
-print(f"Val loss:   {val_loss / len(val_loader):.4f}")
+for epoch in range(10):
+    # --- Train Epoch ---
+    mlp_model.train()
+    running_train = 0.0
+    for x_batch, y_batch in train_loader:
+        logits = mlp_model(x_batch)
+        loss = criterion(logits, y_batch)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        running_train += loss.item()
+    train_loss = running_train / len(train_loader)
+
+    # --- Validation Epoch ---
+    mlp_model.eval()
+    running_val = 0.0
+    with torch.no_grad():
+        for x_batch, y_batch in val_loader:
+            running_val += criterion(mlp_model(x_batch), y_batch).item()
+    val_loss = running_val / len(val_loader)
+
+    train_losses.append(train_loss)
+    val_losses.append(val_loss)
+    if val_loss < best_val_loss:
+        best_val_loss = val_loss
+        torch.save({"epoch_idx": epoch, "model_state_dict": mlp_model.state_dict()}, "best_mlp.pt")
+
+    print(f"Epoch {epoch:2d} | train_loss: {train_loss:.4f} | val_loss: {val_loss:.4f}")
+
+print(f"(Expected random initial loss for {len(CLASSES)} classes: ln({len(CLASSES)}) = {math.log(len(CLASSES)):.4f})")
+plt.plot(train_losses, label="Train Loss")
+plt.plot(val_losses, label="Val Loss")
+plt.xlabel("Epoch"); plt.ylabel("Cross-Entropy Loss"); plt.legend(); plt.grid(alpha=0.3)
+plt.show()
 ```
 
 ---
@@ -395,30 +458,31 @@ Note that $F_1$ is the **harmonic mean** of Precision and Recall: unlike an arit
   - *High Precision (90%):* Whenever the model *does* predict "elephant", it is almost always right (very few false alarms).
   - *Low Recall (25%):* It is overly conservative and **misses 75% of all actual elephants**, misclassifying them as horses or chickens.
 
-### 4.4 API Mechanics & Runnable Tutorial Snippet
+### 4.4 API Mechanics & Progressive Tutorial Step 4: Test Evaluation
+*(Continues from Step 3: reloads `best_mlp.pt` and evaluates on `test_ds`.)*
+
 ```python
-import tempfile
-from pathlib import Path
 import torch
-import torch.nn as nn
-from sklearn.metrics import confusion_matrix, classification_report
+from torch.utils.data import DataLoader
+from sklearn.metrics import accuracy_score, confusion_matrix, classification_report
 
-# 1. Saving and reloading a model checkpoint
-model = nn.Linear(16, 3)
-ckpt_path = Path(tempfile.gettempdir()) / "demo_best.pt"
-torch.save({"model_name": "DemoLinear", "epoch_idx": 7, "model_state_dict": model.state_dict()}, ckpt_path)
+# Reload best checkpoint saved during Step 3
+ckpt = torch.load("best_mlp.pt", weights_only=True)
+mlp_model.load_state_dict(ckpt["model_state_dict"])
+print(f"Loaded best_mlp.pt from epoch {ckpt['epoch_idx']}")
 
-loaded = torch.load(ckpt_path, weights_only=True)
-model.load_state_dict(loaded["model_state_dict"])
-print(f"Reloaded {loaded['model_name']} from epoch {loaded['epoch_idx']}")
+test_loader = DataLoader(test_ds, batch_size=32, shuffle=False)
+mlp_model.eval()
+y_true, y_pred = [], []
+with torch.no_grad():
+    for x_batch, y_batch in test_loader:
+        preds = mlp_model(x_batch).argmax(dim=1)
+        y_true.extend(y_batch.tolist())
+        y_pred.extend(preds.tolist())
 
-# 2. Computing confusion matrix and classification report on synthetic predictions
-class_names = ["butterfly", "chicken", "elephant"]
-y_true = [0, 0, 0, 1, 1, 1, 2, 2, 2]
-y_pred = [0, 0, 1, 1, 1, 2, 2, 0, 2]
-
+print(f"Test Accuracy: {accuracy_score(y_true, y_pred):.1%}")
 print("\nConfusion Matrix:\n", confusion_matrix(y_true, y_pred))
-print("\nClassification Report:\n", classification_report(y_true, y_pred, target_names=class_names))
+print("\nClassification Report:\n", classification_report(y_true, y_pred, target_names=CLASSES))
 ```
 
 ---
@@ -483,24 +547,54 @@ A **Convolutional Neural Network (CNN)** solves both problems using two inductiv
 - **(5f) Scaling from 5 animals to 10 animals:**
   With 10 classes, the random-guessing baseline drops from $\frac{1}{5} = \mathbf{20\%}$ to $\frac{1}{10} = \mathbf{10\%}$. Test accuracy typically **decreases** because the decision space is more crowded and visually similar quadrupeds (`cat`, `dog`, `cow`, `horse`, `sheep`) introduce harder fine-grained confusions.
 
-### 5.4 API Mechanics & Runnable Tutorial Snippet
+### 5.4 API Mechanics & Progressive Tutorial Step 5: `ShapeConvNet`
+*(Swaps `ShapeMLP` for `ShapeConvNet` on the exact same `train_loader` / `val_loader` / `test_loader` from Steps 1–4.)*
+
 ```python
 import torch
 import torch.nn as nn
 from torchinfo import summary
+from sklearn.metrics import accuracy_score
 
-# A single Conv -> ReLU -> MaxPool block
-block = nn.Sequential(
-    nn.Conv2d(in_channels=3, out_channels=32, kernel_size=3, padding=1),
-    nn.ReLU(),
-    nn.MaxPool2d(kernel_size=2),
-)
+class ShapeConvNet(nn.Module):
+    def __init__(self, num_classes: int = len(CLASSES)):
+        super().__init__()
+        self.features = nn.Sequential(
+            nn.Conv2d(3, 16, kernel_size=3, padding=1), nn.ReLU(), nn.MaxPool2d(2),   # -> 16x32x32
+            nn.Conv2d(16, 32, kernel_size=3, padding=1), nn.ReLU(), nn.MaxPool2d(2),  # -> 32x16x16
+            nn.Conv2d(32, 64, kernel_size=3, padding=1), nn.ReLU(), nn.MaxPool2d(2),  # -> 64x8x8
+        )
+        self.classifier = nn.Sequential(
+            nn.Flatten(),
+            nn.Linear(64 * 8 * 8, 64), nn.ReLU(), nn.Dropout(0.5),
+            nn.Linear(64, num_classes),
+        )
 
-x = torch.randn(1, 3, 64, 64)
-print("Output shape:", tuple(block(x).shape))  # (1, 32, 32, 32)
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.classifier(self.features(x))
 
-# Inspect layer shapes, parameter counts, and FLOPs with torchinfo
-summary(block, input_size=(1, 3, 64, 64))
+cnn_model = ShapeConvNet()
+summary(cnn_model, input_size=(1, 3, 64, 64))
+
+criterion = nn.CrossEntropyLoss()
+optimizer = torch.optim.Adam(cnn_model.parameters(), lr=1e-3)
+for epoch in range(10):
+    cnn_model.train()
+    for x_batch, y_batch in train_loader:
+        optimizer.zero_grad()
+        loss = criterion(cnn_model(x_batch), y_batch)
+        loss.backward()
+        optimizer.step()
+
+torch.save({"model_state_dict": cnn_model.state_dict()}, "best_cnn.pt")
+
+cnn_model.eval()
+y_true, y_pred = [], []
+with torch.no_grad():
+    for x_batch, y_batch in test_loader:
+        y_true.extend(y_batch.tolist())
+        y_pred.extend(cnn_model(x_batch).argmax(dim=1).tolist())
+print(f"ShapeConvNet Test Accuracy: {accuracy_score(y_true, y_pred):.1%}")
 ```
 
 ---
@@ -520,36 +614,44 @@ Deploying a trained model on real-world photos exposes two critical engineering 
   2. **Explicit "Unknown / Background" Class:** Add a $(K+1)$-th class trained on diverse negative/non-target images.
   3. **Out-of-Distribution (OOD) Detection:** Use temperature scaling, energy-based scores ($E(\mathbf{z}) = -\ln \sum_j e^{z_j}$), or distance in feature-embedding space (e.g., Mahalanobis distance) to flag inputs far from the training manifold.
 
-### 6.3 API Mechanics & Runnable Tutorial Snippet
+### 6.3 API Mechanics & Progressive Tutorial Step 6: Inference on New & Unseen Images
+*(Continues from Step 5: loads `best_cnn.pt` and tests both a known shape and an unseen `star` / cross shape.)*
+
 ```python
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
-from PIL import Image
+from PIL import Image, ImageDraw
 from torchvision import transforms
 
-# Minimal dummy classifier + identical preprocessing pipeline
-class_names = ["butterfly", "chicken", "elephant", "horse", "spider"]
-model = nn.Sequential(nn.Flatten(), nn.Linear(3 * 64 * 64, len(class_names)))
-model.eval()
+ckpt = torch.load("best_cnn.pt", weights_only=True)
+cnn_model.load_state_dict(ckpt["model_state_dict"])
+cnn_model.eval()
 
-# Synthetic RGB image (replace with Image.open("my_photo.jpg").convert("RGB"))
-img = Image.new("RGB", (200, 150), color=(120, 180, 90))
-transform = transforms.Compose([
-    transforms.CenterCrop(min(img.size)),
+infer_transform = transforms.Compose([
     transforms.Resize((64, 64)),
     transforms.ToTensor(),
     transforms.Normalize([0.5] * 3, [0.5] * 3),
 ])
 
-tensor = transform(img).unsqueeze(0)  # (1, 3, 64, 64)
-with torch.no_grad():
-    probs = F.softmax(model(tensor), dim=1).squeeze(0)
+def predict_pil(pil_img: Image.Image, label_note: str):
+    cropped = transforms.CenterCrop(min(pil_img.size))(pil_img)
+    tensor = infer_transform(cropped).unsqueeze(0)  # (1, 3, 64, 64)
+    with torch.no_grad():
+        probs = F.softmax(cnn_model(tensor), dim=1).squeeze(0)
+    pred = torch.argmax(probs).item()
+    print(f"[{label_note}] Predicted: {CLASSES[pred]} | probs = { {c: round(p, 3) for c, p in zip(CLASSES, probs.tolist())} }")
 
-pred_idx = torch.argmax(probs).item()
-print(f"Predicted: {class_names[pred_idx]} ({probs[pred_idx]:.1%})")
-for name, p in zip(class_names, probs.tolist()):
-    print(f"  {name:10s}: {p:.1%}")
+# 1. Known class (circle)
+img_circle = Image.new("RGB", (100, 100), color=(35, 35, 35))
+ImageDraw.Draw(img_circle).ellipse([30, 30, 70, 70], fill=(220, 200, 180))
+predict_pil(img_circle, "Known: circle")
+
+# 2. Unseen OOD shape (cross/plus — never seen in training!)
+img_cross = Image.new("RGB", (100, 100), color=(35, 35, 35))
+draw = ImageDraw.Draw(img_cross)
+draw.rectangle([45, 20, 55, 80], fill=(220, 200, 180))
+draw.rectangle([20, 45, 80, 55], fill=(220, 200, 180))
+predict_pil(img_cross, "Unseen OOD: cross")
 ```
 
 ---
@@ -572,7 +674,7 @@ Inspect the figure above carefully. List every visual difference between the cle
 
 ## 8. Bonus: Welch Labs–Style Neural Network Visualizations
 
-Inspired by Welch Labs' ResNet visualization video (*["The most cited paper of the century is a brilliant hack"](https://youtu.be/QgH9sr7G13Q)*), these five standalone scripts let you inspect what is happening *inside* your PyTorch networks. Every snippet below is **self-contained and runnable out-of-the-box** on synthetic data—swap the dummy `model` / `x` with your trained `best.pt` and real animal images to inspect your actual classifier.
+Inspired by Welch Labs' ResNet visualization video (*["The most cited paper of the century is a brilliant hack"](https://youtu.be/QgH9sr7G13Q)*), these five visualizations **build directly on `cnn_model`, `test_ds`, `test_loader`, and `CLASSES` from Steps 1–6** so you can inspect your trained CNN immediately.
 
 | # | Visualization | Computational Time | Best Run |
 |---|---|---|---|
@@ -591,20 +693,19 @@ Visualizes the $3 \times 3$ RGB filters of `Conv1` and the intermediate 2D activ
 
 ```python
 import torch
-import torch.nn as nn
 import matplotlib.pyplot as plt
 
-# Dummy 1-layer conv block (replace with your trained model.conv1)
-conv1 = nn.Conv2d(3, 16, kernel_size=3, padding=1)
-dummy_img = torch.randn(1, 3, 64, 64)
+# Uses cnn_model and test_ds from Steps 1 & 5
+conv1 = cnn_model.features[0]                    # First Conv2d(3, 16, 3, padding=1)
+img_tensor, true_label = test_ds[0]
 
 # 1. Extract learned 3x3 RGB filters: shape (16, 3, 3, 3)
 weights = conv1.weight.detach().clone()
 weights = (weights - weights.min()) / (weights.max() - weights.min() + 1e-8)
 
-# 2. Forward pass to get feature maps: shape (1, 16, 64, 64)
+# 2. Forward pass through Conv1 + ReLU: shape (16, 64, 64)
 with torch.no_grad():
-    fmaps = torch.relu(conv1(dummy_img)).squeeze(0)
+    fmaps = torch.relu(conv1(img_tensor.unsqueeze(0))).squeeze(0)
 
 fig, axes = plt.subplots(2, 8, figsize=(12, 3.5))
 for i in range(8):
@@ -616,7 +717,7 @@ for i in range(8):
     axes[1, i].set_title(f"Map {i}", fontsize=8)
     axes[1, i].axis("off")
 
-fig.suptitle("Top: Learned 3x3 Filters | Bottom: Feature Map Activations")
+fig.suptitle(f"Conv1 Filters & Feature Maps (Input: {CLASSES[true_label]})")
 plt.tight_layout()
 plt.show()
 ```
@@ -630,34 +731,29 @@ Computes the gradient of the winning class logit with respect to the input pixel
 
 ```python
 import torch
-import torch.nn as nn
 import matplotlib.pyplot as plt
 
-model = nn.Sequential(
-    nn.Conv2d(3, 16, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
-    nn.Flatten(), nn.Linear(16 * 32 * 32, 5)
-)
-model.eval()
+# Uses cnn_model and test_ds from Steps 1 & 5
+cnn_model.eval()
+img_tensor, true_label = test_ds[0]
+img = img_tensor.unsqueeze(0).clone().requires_grad_(True)
 
-# Input image with gradient tracking enabled
-img = torch.randn(1, 3, 64, 64, requires_grad=True)
-logits = model(img)
+logits = cnn_model(img)
 pred_class = logits.argmax(dim=1).item()
 
-# Backpropagate from the winning logit back to the input pixels
-model.zero_grad()
+cnn_model.zero_grad()
 logits[0, pred_class].backward()
 
 # Collapse RGB gradients via max absolute value per pixel: shape (64, 64)
 saliency = img.grad.detach().abs().max(dim=1)[0].squeeze(0)
 
 fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7, 3.5))
-ax1.imshow((img.detach().squeeze(0).permute(1, 2, 0) * 0.5 + 0.5).clamp(0, 1))
-ax1.set_title("Input Image")
+ax1.imshow((img_tensor.permute(1, 2, 0) * 0.5 + 0.5).clamp(0, 1))
+ax1.set_title(f"Input ({CLASSES[true_label]})")
 ax1.axis("off")
 
 ax2.imshow(saliency.numpy(), cmap="hot")
-ax2.set_title(f"Saliency Map (Class {pred_class})")
+ax2.set_title(f"Saliency (Pred: {CLASSES[pred_class]})")
 ax2.axis("off")
 
 plt.tight_layout()
@@ -676,30 +772,26 @@ import torch
 import torch.nn as nn
 import matplotlib.pyplot as plt
 
-model = nn.Sequential(
-    nn.Conv2d(3, 16, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
-    nn.Conv2d(16, 32, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
-    nn.Flatten(), nn.Linear(32 * 16 * 16, 64), nn.ReLU(), nn.Linear(64, 5)
-)
+# Uses cnn_model and train_loader from Steps 3 & 5
+cnn_model.train()
 criterion = nn.CrossEntropyLoss()
+x_batch, y_batch = next(iter(train_loader))
 
-# Single forward + backward pass on a dummy mini-batch
-x = torch.randn(8, 3, 64, 64)
-y = torch.randint(0, 5, (8,))
-loss = criterion(model(x), y)
-model.zero_grad()
+loss = criterion(cnn_model(x_batch), y_batch)
+cnn_model.zero_grad()
 loss.backward()
 
 layer_names, grad_norms = [], []
-for name, param in model.named_parameters():
+for name, param in cnn_model.named_parameters():
     if "weight" in name and param.grad is not None:
         layer_names.append(name.replace(".weight", ""))
         grad_norms.append(param.grad.norm().item())
 
-plt.figure(figsize=(7, 3.5))
+plt.figure(figsize=(8, 3.5))
 plt.bar(layer_names, grad_norms, color="steelblue")
+plt.xticks(rotation=25, ha="right")
 plt.ylabel(r"Gradient $L_2$ Norm $\|\nabla_W \mathcal{L}\|_2$")
-plt.title("Gradient Flow Across Network Layers")
+plt.title("Gradient Flow Across ShapeConvNet Layers")
 plt.grid(axis="y", alpha=0.3)
 plt.tight_layout()
 plt.show()
@@ -717,29 +809,27 @@ import torch
 import matplotlib.pyplot as plt
 from sklearn.decomposition import PCA
 
-# Synthetic 128-D embeddings for 5 classes (50 samples each)
-torch.manual_seed(0)
-class_names = ["butterfly", "chicken", "elephant", "horse", "spider"]
+# Uses cnn_model, test_loader, and CLASSES from Steps 4 & 5
+# Extract 64-D penultimate features (everything before the final Linear layer)
+cnn_model.eval()
 embeddings, labels = [], []
-for c in range(5):
-    center = torch.randn(1, 128) * 2.0
-    embeddings.append(center + torch.randn(50, 128))
-    labels.extend([c] * 50)
+with torch.no_grad():
+    for x_batch, y_batch in test_loader:
+        feat = cnn_model.features(x_batch)
+        feat = cnn_model.classifier[:-1](feat)  # Flatten -> Linear -> ReLU -> Dropout(off)
+        embeddings.append(feat)
+        labels.extend(y_batch.tolist())
 
-X_emb = torch.cat(embeddings, dim=0).numpy()  # Shape: (250, 128)
-X_2d = PCA(n_components=2).fit_transform(X_emb)
+X_2d = PCA(n_components=2).fit_transform(torch.cat(embeddings, dim=0).numpy())
 
 plt.figure(figsize=(6, 5))
-for c, name in enumerate(class_names):
+for c, name in enumerate(CLASSES):
     mask = [l == c for l in labels]
-    plt.scatter(X_2d[mask, 0], X_2d[mask, 1], label=name, alpha=0.75, s=25)
+    plt.scatter(X_2d[mask, 0], X_2d[mask, 1], label=name, alpha=0.8, s=35)
 
-plt.xlabel("PC 1")
-plt.ylabel("PC 2")
-plt.title("2D Projection of Penultimate-Layer Feature Embeddings")
-plt.legend()
-plt.grid(alpha=0.3)
-plt.tight_layout()
+plt.xlabel("PC 1"); plt.ylabel("PC 2")
+plt.title("2D PCA of ShapeConvNet Test-Set Embeddings")
+plt.legend(); plt.grid(alpha=0.3); plt.tight_layout()
 plt.show()
 ```
 
@@ -751,20 +841,16 @@ plt.show()
 Evaluates the loss $\mathcal{L}(\boldsymbol{\theta}^* + \alpha \boldsymbol{\delta} + \beta \boldsymbol{\eta})$ on a 2D grid around your trained weights $\boldsymbol{\theta}^*$ along two random directions $(\boldsymbol{\delta}, \boldsymbol{\eta})$. Comparing this surface for `ModelFullyConnected` vs. `ModelConvNet` makes the geometry of optimization immediately visible.
 
 ```python
-import copy
 import numpy as np
 import torch
 import torch.nn as nn
 import matplotlib.pyplot as plt
 
-torch.manual_seed(0)
-model = nn.Sequential(nn.Linear(16, 32), nn.ReLU(), nn.Linear(32, 5))
+# Uses cnn_model and val_loader from Steps 3 & 5
 criterion = nn.CrossEntropyLoss()
-X_eval = torch.randn(64, 16)
-y_eval = torch.randint(0, 5, (64,))
+X_eval, y_eval = next(iter(val_loader))  # Single validation batch for fast demo
 
-# Save base weights θ* and generate two random filter-normalized directions δ, η
-base_params = [p.detach().clone() for p in model.parameters()]
+base_params = [p.detach().clone() for p in cnn_model.parameters()]
 dir1 = [torch.randn_like(p) for p in base_params]
 dir2 = [torch.randn_like(p) for p in base_params]
 for d1, d2, p in zip(dir1, dir2, base_params):
@@ -777,17 +863,17 @@ alphas = np.linspace(-1.0, 1.0, grid_n)
 betas = np.linspace(-1.0, 1.0, grid_n)
 Z = np.zeros((grid_n, grid_n))
 
-model.eval()
+cnn_model.eval()
 with torch.no_grad():
     for i, a in enumerate(alphas):
         for j, b in enumerate(betas):
-            for p, p0, d1, d2 in zip(model.parameters(), base_params, dir1, dir2):
+            for p, p0, d1, d2 in zip(cnn_model.parameters(), base_params, dir1, dir2):
                 p.copy_(p0 + a * d1 + b * d2)
-            Z[i, j] = criterion(model(X_eval), y_eval).item()
+            Z[i, j] = criterion(cnn_model(X_eval), y_eval).item()
 
 # Restore original weights
 with torch.no_grad():
-    for p, p0 in zip(model.parameters(), base_params):
+    for p, p0 in zip(cnn_model.parameters(), base_params):
         p.copy_(p0)
 
 A, B = np.meshgrid(alphas, betas, indexing="ij")
@@ -797,7 +883,7 @@ ax.plot_surface(A, B, Z, cmap="viridis", edgecolor="none", alpha=0.9)
 ax.set_xlabel(r"$\alpha$ (Direction 1)")
 ax.set_ylabel(r"$\beta$ (Direction 2)")
 ax.set_zlabel("Cross-Entropy Loss")
-ax.set_title("2D Slice of the Neural Network Loss Landscape")
+ax.set_title("2D Slice of ShapeConvNet Loss Landscape")
 plt.tight_layout()
 plt.show()
 ```

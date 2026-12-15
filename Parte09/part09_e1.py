@@ -47,24 +47,52 @@ def denormalize(tensor: torch.Tensor) -> torch.Tensor:
     return img.clamp(0.0, 1.0).permute(1, 2, 0)
 
 class AnimalDataset(torch.utils.data.Dataset):
-    def __init__(self, split: str, transform=None):
-        # 1. Collect (path, label_idx) pairs for your 5 classes
-        # 2. Sort + shuffle with random.Random(0)
-        # 3. Slice 70% (train), 20% (val), or 10% (test) into self.samples
-        # 4. Store self.transform = transform
-        pass
+    def __init__(self, split: str, classes: list[str] = cls, transform=None):
+        samples = []
+        for label, c in enumerate(classes):
+            for path in glob.glob(f"animals/{c}/*.jpg"):
+                samples.append((path, label))
+
+        samples.sort()
+        random.Random(0).shuffle(samples)
+
+        n = len(samples)
+        train_end = int(0.7 * n)
+        val_end = int(0.9 * n)
+
+        if split == "train":
+            self.samples = samples[:train_end]
+        elif split == "val":
+            self.samples = samples[train_end:val_end]
+        elif split == "test":
+            self.samples = samples[val_end:]
+        else:
+            raise ValueError(f"Unknown split '{split}'. Use 'train', 'val', or 'test'.")
+
+        self.transform = transform
 
     def __len__(self) -> int:
-        # Return total number of samples in this split
         return len(self.samples)
 
     def __getitem__(self, idx: int):
-        # 1. Get (path, label) = self.samples[idx]
-        # 2. Open image with Image.open(path).convert("RGB")
-        # 3. Apply self.transform(img) if not None
-        # 4. Return (tensor, label)
-        pass
+        path, label = self.samples[idx]
+        img = Image.open(path).convert("RGB")
+        if self.transform is not None:
+            img = self.transform(img)
+        return img, label
 
-plt.imshow(denormalize(tensor))
-plt.axis("off")
-plt.show()
+
+if __name__ == "__main__":
+    train_ds = AnimalDataset(split="train", transform=tf)
+    val_ds = AnimalDataset(split="val", transform=tf)
+    test_ds = AnimalDataset(split="test", transform=tf)
+    print(f"Train: {len(train_ds)} | Val: {len(val_ds)} | Test: {len(test_ds)}")
+
+    sample_tensor, sample_label = train_ds[0]
+    print(f"Sample shape: {sample_tensor.shape}, label: {sample_label} ({cls[sample_label]})")
+
+    plt.imshow(denormalize(sample_tensor))
+    plt.title(cls[sample_label])
+    plt.axis("off")
+    plt.show()
+
