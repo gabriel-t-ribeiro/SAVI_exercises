@@ -11,6 +11,11 @@ from torchvision import transforms
 import glob
 import matplotlib.pyplot as plt
 
+import math
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader
+
 # 1. Deterministic split pattern (always sort before shuffling!)
 raw_paths = ["b.jpg", "a.jpg", "d.jpg", "c.jpg"]
 raw_paths.sort()
@@ -94,5 +99,29 @@ if __name__ == "__main__":
     plt.imshow(denormalize(sample_tensor))
     plt.title(cls[sample_label])
     plt.axis("off")
-    plt.show()
+    # plt.show()
 
+class ShapeMLP(nn.Module):
+    def __init__(self, num_classes: int):
+        super().__init__()
+        self.fc1 = nn.Linear(3 * 64 * 64, 128)
+        self.fc2 = nn.Linear(128, 64)
+        self.fc3 = nn.Linear(64, num_classes)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x.view(x.size(0), -1)     # (N, 3, 64, 64) -> (N, 12288)
+        x = F.relu(self.fc1(x))
+        x = F.relu(self.fc2(x))
+        return self.fc3(x)            # Raw logits (NO softmax here)
+
+mlp_model = ShapeMLP(num_classes=(len(cls)))
+print(f"ShapeMLP parameters: {sum(p.numel() for p in mlp_model.parameters()):,}")
+
+# Pass a single image from train_ds (requires batch dim via unsqueeze(0))
+img_tensor, true_label = train_ds[0]
+logits = mlp_model(img_tensor.unsqueeze(0))         # Shape: (1, 3)
+probs = F.softmax(logits, dim=1)                    # Sums to 1.0
+pred_idx = torch.argmax(probs, dim=1).item()
+
+print(f"True: {cls[true_label]} | Predicted (untrained): {cls[pred_idx]}")
+print(f"Probs: {probs.detach().numpy().round(3)} (sum={probs.sum().item():.4f})")
