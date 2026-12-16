@@ -19,25 +19,32 @@ def main():
 
     # 1. Create the model and load your trained weights from runs/cnn/best.pt
     model = ModelConvNet(num_classes=len(CLASSES))
-    # TODO 6a: load "runs/cnn/best.pt" with torch.load(..., weights_only=True)
-    # TODO 6b: call model.load_state_dict(ckpt["model_state_dict"])
-    # TODO 6c: switch to inference mode with model.eval()
+    ckpt = torch.load("runs/cnn/best.pt", weights_only=True)
+    model.load_state_dict(ckpt["model_state_dict"])
+    model.eval()
 
     # 2. Open the image and apply the EXACT same preprocessing as training
     img = Image.open(img_path).convert("RGB")
-    # TODO 6d: crop the largest centered square using transforms.CenterCrop(min(img.size))(img)
-    # TODO 6e: build transform = transforms.Compose([Resize((64, 64)), ToTensor(), Normalize([0.5]*3, [0.5]*3)])
-    # TODO 6f: apply transform and add batch dimension with .unsqueeze(0) -> shape (1, 3, 64, 64)
+    img = transforms.CenterCrop(min(img.size))(img)
+    transform = transforms.Compose([transforms.Resize((64, 64)),
+                                    transforms.ToTensor(),
+                                    transforms.Normalize([0.5] * 3, [0.5] *3)])
+    tensor = transform(img).unsqueeze(0)
 
     # 3. Run inference without tracking gradients and convert logits -> probabilities
     with torch.no_grad():
         # TODO 6g: logits = model(tensor)
+        logits = model(tensor)
         # TODO 6h: probs = F.softmax(logits, dim=1).squeeze(0)
-        pass
+        probs = F.softmax(logits, dim=1).squeeze(0)
 
     # 4. Print the winning class and all class probabilities
     # TODO 6i: pred_idx = torch.argmax(probs).item()
+    pred_idx = torch.argmax(probs).item()
+    print(f"Predicted: {CLASSES[pred_idx]} ({probs[pred_idx]:.1%})")
     # TODO 6j: print predicted animal and loop over zip(CLASSES, probs.tolist())
+    for name, p in zip(CLASSES, probs.tolist()):
+        print(f"{name:10s}: {p:.1%}")
 
 
 if __name__ == "__main__":
